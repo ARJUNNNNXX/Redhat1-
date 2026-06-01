@@ -1,41 +1,39 @@
 #!/bin/bash
 # ============================================================
 # Redhat CDK Exe
-# AWS EC2 - RedHat with Apache Tomcat & Apache Web Server
-# Version 5 - Built-in PEM to PPK Conversion (No PuTTY needed)
-# Run this script in AWS CloudShell
 # ============================================================
 
-# --------------------
-# Step 1: Generate RSA Key Pair using OpenSSL
-# --------------------
-echo "Generating RSA key pair..."
+echo "============================================================"
+echo "         Redhat CDK Exe - Starting Setup"
+echo "============================================================"
 
+# --------------------
+# Step 1: Generate Key Pair
+# --------------------
+echo ""
+echo "Step 1: Generating Key Pair..."
 rm -f ~/MyRedHatKey.pem ~/MyRedHatKey.pub ~/MyRedHatKey.ppk
-
-openssl genrsa -out ~/MyRedHatKey.pem 2048
+openssl genrsa -out ~/MyRedHatKey.pem 2048 2>/dev/null
 chmod 400 ~/MyRedHatKey.pem
 ssh-keygen -y -f ~/MyRedHatKey.pem > ~/MyRedHatKey.pub
-
-echo "PEM key created: ~/MyRedHatKey.pem"
+echo "✅ PEM key created."
 
 # --------------------
-# Step 2: Convert PEM to PPK using Python
+# Step 2: Convert PEM to PPK
 # --------------------
-echo "Installing cryptography library..."
+echo ""
+echo "Step 2: Converting PEM to PPK..."
 pip3 install cryptography -q
 
-echo "Converting PEM to PPK..."
-python3 << 'EOF'
+python3 - << 'PYEOF'
 import struct, hashlib, base64, hmac, os
-
-pem_file = os.path.expanduser("~/MyRedHatKey.pem")
-ppk_file = os.path.expanduser("~/MyRedHatKey.ppk")
-
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from cryptography.hazmat.backends import default_backend
 
-with open(pem_file, "rb") as f:
+pem = os.path.expanduser("~/MyRedHatKey.pem")
+ppk = os.path.expanduser("~/MyRedHatKey.ppk")
+
+with open(pem, "rb") as f:
     key = load_pem_private_key(f.read(), password=None, backend=default_backend())
 
 n = key.private_numbers()
@@ -50,21 +48,21 @@ def sshstr(s):
     if isinstance(s,str): s=s.encode()
     return struct.pack(">I",len(s))+s
 
-pub = sshstr("ssh-rsa")+mpint(p.e)+mpint(p.n)
-priv = mpint(n.d)+mpint(n.p)+mpint(n.q)+mpint(n.u)
+pub  = sshstr("ssh-rsa") + mpint(p.e) + mpint(p.n)
+priv = mpint(n.d) + mpint(n.p) + mpint(n.q) + mpint(n.u)
 
-mac_key = hashlib.sha1(b"putty-private-key-file-mac-key").digest()
+mac_key  = hashlib.sha1(b"putty-private-key-file-mac-key").digest()
 mac_data = sshstr("ssh-rsa")+sshstr("none")+sshstr("MyRedHatKey")+sshstr(pub)+sshstr(priv)
-mac = hmac.new(mac_key, mac_data, hashlib.sha1).hexdigest()
+mac      = hmac.new(mac_key, mac_data, hashlib.sha1).hexdigest()
 
-def b64lines(d):
+def b64l(d):
     b = base64.b64encode(d).decode()
     return '\n'.join(b[i:i+64] for i in range(0,len(b),64))
 
-pub64=b64lines(pub)
-priv64=b64lines(priv)
+pub64  = b64l(pub)
+priv64 = b64l(priv)
 
-with open(ppk_file,"w") as f:
+with open(ppk,"w") as f:
     f.write("PuTTY-User-Key-File-2: ssh-rsa\n")
     f.write("Encryption: none\n")
     f.write("Comment: MyRedHatKey\n")
@@ -72,89 +70,64 @@ with open(ppk_file,"w") as f:
     f.write(f"Private-Lines: {priv64.count(chr(10))+1}\n{priv64}\n")
     f.write(f"Private-MAC: {mac}\n")
 
-print("PPK created successfully!")
-EOF
-
-echo "PPK file created: ~/MyRedHatKey.ppk"
+print("✅ PPK file created!")
+PYEOF
 
 # --------------------
-# Step 3: Import Public Key to AWS
+# Step 3: Import Key to AWS
 # --------------------
-echo "Importing key pair into AWS..."
+echo ""
+echo "Step 3: Importing Key to AWS..."
 aws ec2 delete-key-pair --key-name MyRedHatKey 2>/dev/null
-
 aws ec2 import-key-pair \
   --key-name MyRedHatKey \
   --public-key-material fileb://~/MyRedHatKey.pub
-
-echo "Key pair imported: MyRedHatKey"
+echo "✅ Key imported to AWS."
 
 # --------------------
-# Step 4: Create Security Group
+# Step 4: Security Group
 # --------------------
-echo "Setting up security group..."
-
+echo ""
+echo "Step 4: Creating Security Group..."
 OLD_SG=$(aws ec2 describe-security-groups \
   --group-names RedHatSG \
   --query 'SecurityGroups[0].GroupId' \
   --output text 2>/dev/null)
-
 if [ "$OLD_SG" != "None" ] && [ -n "$OLD_SG" ]; then
   aws ec2 delete-security-group --group-id $OLD_SG 2>/dev/null
   sleep 5
-  echo "Old security group removed."
 fi
-
 SG_ID=$(aws ec2 create-security-group \
   --group-name RedHatSG \
-  --description "Security group for RedHat with Tomcat and Apache" \
+  --description "RedHat SG" \
   --query 'GroupId' --output text)
-
-# Allow SSH (port 22)
-aws ec2 authorize-security-group-ingress \
-  --group-id $SG_ID --protocol tcp --port 22 --cidr 0.0.0.0/0
-
-# Allow HTTP (port 80)
-aws ec2 authorize-security-group-ingress \
-  --group-id $SG_ID --protocol tcp --port 80 --cidr 0.0.0.0/0
-
-# Allow Tomcat (port 8080)
-aws ec2 authorize-security-group-ingress \
-  --group-id $SG_ID --protocol tcp --port 8080 --cidr 0.0.0.0/0
-
-echo "Security group created: $SG_ID"
+aws ec2 authorize-security-group-ingress --group-id $SG_ID --protocol tcp --port 22   --cidr 0.0.0.0/0
+aws ec2 authorize-security-group-ingress --group-id $SG_ID --protocol tcp --port 80   --cidr 0.0.0.0/0
+aws ec2 authorize-security-group-ingress --group-id $SG_ID --protocol tcp --port 8080 --cidr 0.0.0.0/0
+echo "✅ Security group created: $SG_ID"
 
 # --------------------
-# Step 5: Create User Data Script
+# Step 5: User Data (Apache + Tomcat)
 # --------------------
-echo "Creating user data script..."
+echo ""
+echo "Step 5: Creating install script..."
 cat > ~/userdata.sh << 'UDEOF'
 #!/bin/bash
 yum update -y
-
-# Install Apache Web Server
-yum install -y httpd
+yum install -y httpd java-11-openjdk
 systemctl start httpd
 systemctl enable httpd
-
-# Install Java (required for Tomcat)
-yum install -y java-11-openjdk
-
-# Install Tomcat
 useradd -m -U -d /opt/tomcat -s /bin/false tomcat
 cd /tmp
-wget https://dlcdn.apache.org/tomcat/tomcat-10/v10.1.20/bin/apache-tomcat-10.1.20.tar.gz
+wget -q https://dlcdn.apache.org/tomcat/tomcat-10/v10.1.20/bin/apache-tomcat-10.1.20.tar.gz
 tar -xf apache-tomcat-10.1.20.tar.gz
 mv apache-tomcat-10.1.20 /opt/tomcat/latest
 chown -R tomcat: /opt/tomcat
 chmod +x /opt/tomcat/latest/bin/*.sh
-
-# Create Tomcat systemd service
-cat > /etc/systemd/system/tomcat.service << 'TOMCAT'
+cat > /etc/systemd/system/tomcat.service << 'EOF'
 [Unit]
 Description=Tomcat 10
 After=network.target
-
 [Service]
 Type=forking
 User=tomcat
@@ -164,36 +137,26 @@ Environment="CATALINA_HOME=/opt/tomcat/latest"
 ExecStart=/opt/tomcat/latest/bin/startup.sh
 ExecStop=/opt/tomcat/latest/bin/shutdown.sh
 Restart=on-failure
-
 [Install]
 WantedBy=multi-user.target
-TOMCAT
-
+EOF
 systemctl daemon-reload
 systemctl start tomcat
 systemctl enable tomcat
 UDEOF
-
-echo "User data script created."
+echo "✅ Install script ready."
 
 # --------------------
-# Step 6: Get Latest RHEL 9 AMI
+# Step 6: Launch EC2
 # --------------------
-echo "Fetching latest RHEL 9 AMI ID..."
+echo ""
+echo "Step 6: Launching EC2 Instance..."
 AMI_ID=$(aws ec2 describe-images \
   --owners 309956199498 \
-  --filters "Name=name,Values=RHEL-9*" \
-             "Name=architecture,Values=x86_64" \
-             "Name=state,Values=available" \
+  --filters "Name=name,Values=RHEL-9*" "Name=architecture,Values=x86_64" "Name=state,Values=available" \
   --query 'sort_by(Images, &CreationDate)[-1].ImageId' \
   --output text)
 
-echo "AMI ID: $AMI_ID"
-
-# --------------------
-# Step 7: Launch EC2 Instance
-# --------------------
-echo "Launching EC2 instance..."
 INSTANCE_ID=$(aws ec2 run-instances \
   --image-id $AMI_ID \
   --instance-type t2.micro \
@@ -205,24 +168,18 @@ INSTANCE_ID=$(aws ec2 run-instances \
   --query 'Instances[0].InstanceId' \
   --output text)
 
-echo "Instance ID: $INSTANCE_ID"
-echo "Waiting for instance to get public IP..."
+echo "✅ Instance launched: $INSTANCE_ID"
+echo "   Waiting 30 seconds for public IP..."
 sleep 30
 
-# --------------------
-# Step 8: Get Public IP
-# --------------------
 PUBLIC_IP=$(aws ec2 describe-instances \
   --instance-ids $INSTANCE_ID \
   --query 'Reservations[*].Instances[*].PublicIpAddress' \
   --output text)
 
 # --------------------
-# Step 9: Download PPK file automatically
+# Step 7: Download PPK via Actions Menu
 # --------------------
-echo "Downloading PPK file to your PC..."
-cloudshell download-file ~/MyRedHatKey.ppk
-
 echo ""
 echo "============================================================"
 echo "✅ Redhat CDK Exe - Setup Complete!"
@@ -230,16 +187,21 @@ echo ""
 echo "📌 Instance ID : $INSTANCE_ID"
 echo "🌐 Public IP   : $PUBLIC_IP"
 echo ""
-echo "🔗 Apache Web Server : http://$PUBLIC_IP"
-echo "🔗 Apache Tomcat     : http://$PUBLIC_IP:8080"
+echo "🔗 Apache      : http://$PUBLIC_IP"
+echo "🔗 Tomcat      : http://$PUBLIC_IP:8080"
 echo ""
-echo "🔑 PPK Key downloaded: MyRedHatKey.ppk"
+echo "📥 TO DOWNLOAD YOUR PPK KEY:"
+echo "   1. Click Actions (top right of CloudShell)"
+echo "   2. Click 'Download file'"
+echo "   3. Paste this path:"
+echo "      /home/cloudshell-user/MyRedHatKey.ppk"
+echo "   4. Click Download"
 echo ""
-echo "📌 PuTTY Connection Details:"
+echo "🖥️  PuTTY Login:"
 echo "   Host     : $PUBLIC_IP"
 echo "   Port     : 22"
 echo "   Username : ec2-user"
-echo "   Auth     : MyRedHatKey.ppk"
+echo "   Key      : MyRedHatKey.ppk"
 echo ""
-echo "⚠️  Wait 3-5 minutes for Apache & Tomcat to finish installing."
+echo "⚠️  Wait 3-5 mins for Apache & Tomcat to finish installing."
 echo "============================================================"
